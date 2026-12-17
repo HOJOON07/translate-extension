@@ -1,0 +1,188 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>Page translation regression test</title>
+<body>
+<main>
+  <nav><a id="settings" href="#settings">Settings</a></nav>
+  <h1>Weather report</h1>
+  <h2>Today's outlook</h2>
+  <p id="article">Rain is expected tomorrow.</p>
+  <p id="mixed">Read <a href="#weather">the forecast</a> before you travel.</p>
+  <p id="tail">Click <a href="#new"><strong>New Agent</strong></a></p>
+  <p id="edited">Developing story</p>
+  <p>Use <code>max_retries</code> to cap attempts at <b>3</b>.</p><pre>skip-example</pre>
+  <span hidden>skip-hidden</span>
+  <section style="display: none"><div>skip-css</div></section>
+  <form><label>skip-form</label><input value="skip-input"></form>
+  <div contenteditable="true">skip-editor</div>
+  <p translate="no">skip-protected</p>
+  <output translate="no" id="result">Running…</output>
+</main>
+<script>
+  const event = () => {
+    const listeners = [];
+    return {addListener:fn => listeners.push(fn), emit:(...args) => listeners.forEach(fn => fn(...args))};
+  };
+  const ports = [];
+  const connected = () => ports.filter(p => !p.disconnected);
+  const runtime = {id:'test',onMessage:event(),connect() {
+    const port = {onDisconnect:event(),onMessage:event(),disconnected:false,
+      postMessage(request) {this.request=request;}, disconnect() {this.disconnected=true;}};
+    ports.push(port);
+    return port;
+  }};
+  // Chrome permits extension APIs to be stubbed on an ordinary local test page.
+  window.chrome ??= {};
+  window.chrome.runtime = runtime;
+  window.chrome.storage = {local:{get:async () => ({provider:'claude',language:'auto'})}};
+  window.chrome.i18n = {getAcceptLanguages:async () => ['ja-JP']};
+</script>
+<script src="../extension/markers.js"></script>
+<script src="../extension/inline.js"></script>
+<script src="../extension/preferences.js"></script>
+<script src="../extension/float.js"></script>
+<script src="../extension/content.js"></script>
+<script>
+  function assert(condition, message) { if (!condition) throw Error(message); }
+  function action(type, language='ko') {
+    let state;
+    runtime.onMessage.emit({action:type,provider:'codex',language},{id:'test'},r => state=r);
+    return state;
+  }
+  const richSource = 'Read ⟦0⟧the forecast⟦/0⟧ before you travel.';
+  const richTarget = '여행 전에 ⟦0⟧일기 예보⟦/0⟧를 확인하세요.';
+  function completeBatch(port) {
+    const translations = {[richSource]:richTarget,'Click ⟦0⟧⟦1⟧New Agent⟦/1⟧⟦/0⟧':'⟦0⟧⟦1⟧새 에이전트⟦/1⟧⟦/0⟧를 클릭하세요.',
+      'Settings':'설정','Weather report':'날씨 소식',"Today's outlook":'오늘의 전망','Rain is expected tomorrow.':'내일은 비가 올 예정입니다.'};
+    port.onMessage.emit({texts:port.request.segments.map(s => translations[s.text] ?? 'T(' + s.text + ')')});
+  }
+  (async () => { try {
+    assert(document.querySelectorAll('[data-munmaek-float]').length===1 && connected().length===0,'float should appear without starting translation');
+    const link = document.querySelector('#mixed a');
+    const menu = document.querySelector('#settings');
+    let menuClicks=0;
+    menu.addEventListener('click', e => { e.preventDefault(); menuClicks++; });
+    const original = document.querySelector('#mixed').innerHTML;
+    const tail=document.querySelector('#tail'), originalTail=tail.innerHTML, emphasis=tail.querySelector('strong');
+    let linkClicks=0;
+    tail.querySelector('a').onclick=e=>{e.preventDefault();linkClicks++;};
+    const big = document.createElement('p');
+    big.textContent = 'A paragraph with sentences. '.repeat(600);
+    document.querySelector('main').append(big);
+    assert(action('start').phase==='running','start');
+    assert(connected().length===4,'large document should start four independent requests');
+    assert(action('status').activeBatches===0,'queued requests reported as running');
+    for (const running of connected()) running.onMessage.emit({started:true});
+    assert(action('status').activeBatches===4,'active concurrency not reported');
+    let port=connected()[0];
+    const batch = port.request.segments;
+    assert(batch.some(s=>s.inline && s.text===richSource),'linked sentence not sent as one unit');
+    assert(typeof batch.find(s=>s.text==='Settings').menu==='string' && !batch.find(s=>s.text==='Weather report').menu,'menu cache context');
+    assert(!JSON.stringify(batch).includes('skip-'),'hidden, protected or editable text sent');
+    assert(port.request.context.some(c=>c.text.includes('max_retries') && c.text.includes('3')), 'missing inline literal context');
+    assert(!batch.some(s=>s.text==='max_retries' || s.text==='3'),'literal was marked for translation');
+    const stalePort = port;
+    const secondPort = connected()[1];
+    action('stop');
+    assert(connected().length===0,'stop left a CLI running');
+    completeBatch(secondPort);
+    stalePort.onMessage.emit({texts:batch.map(()=>'late result')});
+    assert(link.textContent==='the forecast' && stalePort.disconnected,'cancelled reply applied');
+
+    action('start');
+    port=connected()[0];
+    const early = port.request.segments.map(s => s.text===richSource ? richTarget : null);
+    port.onMessage.emit({partial:true,texts:early});
+    assert(action('status').phase==='running' && action('status').applied===1,'waiting for retry before rendering');
+    port.onMessage.emit({texts:early,error:'Some translations are missing'});
+    assert(action('status').phase==='error' && action('status').applied===1,'partial progress lost');
+    assert(connected().length===0,'error left another CLI running');
+    assert(document.querySelector('#mixed').textContent==='여행 전에 일기 예보를 확인하세요.','page text was not replaced in place');
+    assert(document.querySelector('#mixed a')===link && link.hash==='#weather','link replaced during partial update');
+    action('start');
+    assert(connected().every(p=>!p.request.segments.some(s => s.inline && s.text.includes('forecast'))),'retry resent a completed link');
+    action('restore');
+    assert(document.querySelector('#mixed').innerHTML===original,'partial translation was not restored');
+
+    action('start');
+    const edited=document.querySelector('#edited').firstChild;
+    edited.data = 'Changed by site';
+    let batches=0;
+    while (action('status').phase==='running') {
+      port=connected().at(-1); // Finish later batches first.
+      assert(port.request.segments.reduce((sum,s)=>sum+s.text.length,0)<=8000,'oversized batch');
+      completeBatch(port);
+      assert(++batches<10,'loop did not finish');
+    }
+    assert(batches>1 && action('status').phase==='done','multiple batches');
+    assert(action('status').applied===action('status').total-1,'stale DOM node counted as applied');
+    assert(link===document.querySelector('#mixed a') && link.textContent==='일기 예보' && link.hash==='#weather','link changed');
+    assert(tail.textContent==='새 에이전트를 클릭하세요.' && tail.querySelector('strong')===emphasis,'nested emphasis or trailing text lost');
+    tail.querySelector('a').click();
+    assert(linkClicks===1,'linked sentence lost its click handler');
+    assert(document.querySelector('code').textContent==='max_retries','inline code changed');
+    assert(document.querySelector('h1').textContent==='날씨 소식' && document.querySelector('h2').textContent==='오늘의 전망','headings not translated');
+    assert(document.querySelector('#article').textContent==='내일은 비가 올 예정입니다.','article not translated');
+    assert(document.querySelector('nav a').textContent==='설정' && menu.hash==='#settings','menu not translated');
+    document.querySelector('nav a').click();
+    assert(menuClicks===1,'translated menu lost its click handler');
+    assert(edited.data==='Changed by site','overwrote live edit');
+    assert(big.firstChild.data.includes('T('),'long text omitted');
+    action('start');
+    assert(connected().length===1,'small rescan started more than one CLI');
+    port=connected()[0];
+    assert(port.request.segments.length===1 && port.request.segments[0].text==='Changed by site','rescan sent completed text');
+    completeBatch(port);
+    edited.data = 'Latest update';
+    action('restore');
+    assert(edited.data==='Latest update','restore overwrote newer content');
+    assert(big.textContent==='A paragraph with sentences. '.repeat(600),'long text not restored');
+    assert(document.querySelector('#mixed').innerHTML===original,'inline markup or whitespace changed');
+    assert(tail.innerHTML===originalTail,'inserted trailing text was not removed on restore');
+    assert(menu.textContent==='Settings' && document.querySelector('h1').textContent==='Weather report','menu or heading not restored');
+
+    // A reader midway through a long article should get that section first.
+    const fixture=document.createElement('article');
+    document.body.append(fixture);
+    document.querySelector('main').hidden=true;
+    for (let i=0;i<150;i++) {
+      const p=document.createElement('p');
+      p.textContent='Passage '+i;
+      const top=(i-100)*100;
+      p.getBoundingClientRect=()=>({left:0,right:100,top,bottom:top+100});
+      fixture.append(p);
+    }
+    action('start');
+    const first=connected()[0].request;
+    assert(first.segments[0].text==='Passage 100','viewport was not prioritized');
+    assert(first.previous.includes('Passage 99'),'adjacent source context missing in viewport batch');
+    assert(first.segments.length<=24 && connected().length===4,'viewport jobs should run concurrently');
+    const seen=new Set();
+    while (connected().length) {
+      assert(connected().length<=4,'per-tab concurrency limit exceeded');
+      const next=connected().at(-1);
+      assert(next.request.segments.length<=24,'too many independent labels in a batch');
+      for (const s of next.request.segments) {
+        assert(!seen.has(s.text),'segment dispatched twice');
+        seen.add(s.text);
+      }
+      completeBatch(next);
+    }
+    assert(seen.size===150 && action('status').applied===150,'parallel run skipped segments');
+    action('restore');
+    fixture.remove();
+    document.querySelector('main').hidden=false;
+    const toggle = () => new Promise(resolve => runtime.onMessage.emit({action:'toggle'},{id:'test'},resolve));
+    assert((await toggle()).phase==='running','one-click start');
+    assert(connected()[0].request.provider==='claude' && connected()[0].request.language==='ja-JP','saved provider and browser language');
+    assert((await toggle()).phase==='stopped' && !connected().length,'one-click stop');
+    assert((await toggle()).phase==='running','one-click resume');
+    while (connected().length) completeBatch(connected()[0]);
+    assert(document.querySelector('h1').textContent==='날씨 소식','one-click did not translate page');
+    assert((await toggle()).phase==='idle' && document.querySelector('h1').textContent==='Weather report','one-click restore');
+    document.querySelector('#result').textContent='PASS';
+  } catch (error) {
+    document.querySelector('#result').textContent='FAIL · '+error.message;
+    throw error;
+  } })();
+</script>
+</body></html>

@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>문맥 번역 설정</title>
+  <link rel="stylesheet" href="options.css">
+  <script src="preferences.js" defer></script>
+  <script src="options.js" defer></script>
+</head>
+<body>
+  <main>
+    <header><img src="icons/48.png" width="38" height="38" alt=""><h1>문맥 번역 설정</h1></header>
+    <div class="row"><label for="language">번역 언어</label>
+      <select id="language" disabled><option value="auto">Chrome 기본 언어</option>
+        <option value="ko">한국어</option><option value="en">English</option><option value="ja">日本語</option>
+        <option value="zh-Hans">简体中文</option><option value="zh-Hant">繁體中文</option>
+        <option value="fr">Français</option><option value="de">Deutsch</option><option value="es">Español</option>
+        <option value="pt">Português</option><option value="vi">Tiếng Việt</option>
+      </select>
+    </div>
+    <fieldset disabled><legend>번역에 사용할 CLI</legend>
+      <div class="choices">
+        <label><input type="radio" name="provider" value="codex"><span>Codex CLI</span></label>
+        <label><input type="radio" name="provider" value="claude"><span>Claude Code</span></label>
+      </div>
+    </fieldset>
+    <p class="note">번역을 누르면 페이지 제목과 번역할 텍스트가 선택한 AI 서비스로 전송됩니다.</p>
+    <p id="status" role="status"></p>
+  </main>
+</body>
+</html>

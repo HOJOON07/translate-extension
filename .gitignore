@@ -1,0 +1,7 @@
+*.pem
+*.key
+*.crx
+.env
+.env.*
+node_modules/
+.DS_Store
