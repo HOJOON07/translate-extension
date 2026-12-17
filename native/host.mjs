@@ -6,13 +6,14 @@ import {validateRequest, makeInvocation, readTranslations, translationSchema} fr
 import {findCli} from './cli-path.mjs';
 import markers from '../extension/markers.js';
 
-const binaries = {codex:findCli('codex', process.argv[2]), claude:findCli('claude', process.argv[3])};
+const binaries = {codex:findCli('codex', process.argv[2]), claude:findCli('claude', process.argv[3]), gemini:findCli('agy', process.argv[4])};
 const cwd = mkdtempSync(join(tmpdir(), 'munmaek-'));
 const schemaPath = join(cwd, 'schema.json');
 const resultPath = join(cwd, 'last-message.json');
 const env = {};
 for (const name of ['HOME','USER','LOGNAME','TMPDIR','LANG','LC_ALL','CODEX_HOME','CLAUDE_CONFIG_DIR',
-  'HTTPS_PROXY','HTTP_PROXY','NO_PROXY','SSL_CERT_FILE','NODE_EXTRA_CA_CERTS','XDG_CONFIG_HOME','XDG_DATA_HOME']) {
+  'HTTPS_PROXY','HTTP_PROXY','NO_PROXY','SSL_CERT_FILE','NODE_EXTRA_CA_CERTS','XDG_CONFIG_HOME','XDG_DATA_HOME',
+  'XDG_RUNTIME_DIR','DBUS_SESSION_BUS_ADDRESS']) {
   if (process.env[name]) env[name] = process.env[name];
 }
 env.PATH = [...new Set([dirname(process.execPath), ...Object.values(binaries).filter(Boolean).map(p => dirname(p)),
@@ -69,6 +70,15 @@ function run(binary, args, input, timeout) {
 
 async function checkLogin(provider) {
   if (authenticated === provider) return;
+  if (provider === 'gemini') {
+    if (!binaries.gemini) throw new Error('Gemini를 사용하려면 Antigravity CLI(agy)를 설치하고 터미널에서 agy login을 실행해 주세요. 번역 설정에 설치 안내가 있습니다.');
+    const {code,stdout,stderr} = await run(binaries.gemini,['login','--status'],'',15000);
+    if (code !== 0 || /api[ _-]?key|application default credentials|pay[ -]as[ -]you[ -]go/i.test(stdout + '\n' + stderr)) {
+      throw new Error('터미널에서 agy login을 실행하고 개인 Google 계정의 플랜을 선택해 주세요.');
+    }
+    authenticated = provider;
+    return;
+  }
   const codex = provider === 'codex';
   const command = codex ? 'codex login' : 'claude auth login';
   if (!binaries[provider]) throw new Error('선택한 CLI를 설치하고 node scripts/install.mjs를 다시 실행해 주세요.');
@@ -102,8 +112,11 @@ async function translateBatch(request) {
   const {code,stdout,stderr} = await run(binaries[request.provider], args, input, 180000);
   if (code !== 0) {
     const info = stderr + stdout;
+    if (request.provider === 'gemini' && /invalid model selection|model.+(?:not available|not recognized)/i.test(info)) {
+      throw new Error('Antigravity CLI에서 Gemini 4 Hydrogen을 사용할 수 없습니다. agy update 후 agy models로 사용 가능한 모델을 확인해 주세요.');
+    }
     if (/quota|usage limit|rate.limit|hit your limit|429/i.test(info)) throw new Error('구독 사용 한도에 도달했습니다. 한도가 갱신된 후 다시 시도해 주세요.');
-    if (/unexpected argument|unknown (option|feature)|unrecognized/i.test(info)) throw new Error('설치된 CLI가 필요한 옵션을 지원하지 않습니다. CLI를 업데이트해 주세요.');
+    if (/unexpected argument|unknown (option|feature|flag)|flag provided but not defined|unrecognized/i.test(info)) throw new Error('설치된 CLI가 필요한 옵션을 지원하지 않습니다. CLI를 업데이트해 주세요.');
     if (/log.?in|unauthorized|authentication|401/i.test(info)) throw new Error('CLI 인증이 만료되었습니다. 터미널에서 구독 계정으로 다시 로그인해 주세요.');
     throw new Error('CLI 번역에 실패했습니다. 터미널에서 CLI의 연결 및 계정 상태를 확인해 주세요.');
   }

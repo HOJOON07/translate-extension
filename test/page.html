@@ -18,6 +18,7 @@
   <output translate="no" id="result">Running…</output>
 </main>
 <script>
+  history.scrollRestoration='manual';
   const event = () => {
     const listeners = [];
     return {addListener:fn => listeners.push(fn), emit:(...args) => listeners.forEach(fn => fn(...args))};
@@ -40,6 +41,7 @@
 <script src="../extension/inline.js"></script>
 <script src="../extension/preferences.js"></script>
 <script src="../extension/float.js"></script>
+<script src="../extension/reading.js"></script>
 <script src="../extension/content.js"></script>
 <script>
   function assert(condition, message) { if (!condition) throw Error(message); }
@@ -66,6 +68,7 @@
     let linkClicks=0;
     tail.querySelector('a').onclick=e=>{e.preventDefault();linkClicks++;};
     const big = document.createElement('p');
+    big.style.cssText='font-size:3px;line-height:4px';
     big.textContent = 'A paragraph with sentences. '.repeat(600);
     document.querySelector('main').append(big);
     assert(action('start').phase==='running','start');
@@ -140,37 +143,112 @@
     assert(tail.innerHTML===originalTail,'inserted trailing text was not removed on restore');
     assert(menu.textContent==='Settings' && document.querySelector('h1').textContent==='Weather report','menu or heading not restored');
 
-    // A reader midway through a long article should get that section first.
+    // Four paragraphs fit on each screen. Starting in the middle must never
+    // disclose earlier or distant paragraphs, even in neighbour context.
     const fixture=document.createElement('article');
     document.body.append(fixture);
+    document.body.style.margin='0';
     document.querySelector('main').hidden=true;
     for (let i=0;i<150;i++) {
       const p=document.createElement('p');
       p.textContent='Passage '+i;
-      const top=(i-100)*100;
-      p.getBoundingClientRect=()=>({left:0,right:100,top,bottom:top+100});
+      p.style.cssText='margin:0;height:25vh';
       fixture.append(p);
     }
-    action('start');
-    const first=connected()[0].request;
-    assert(first.segments[0].text==='Passage 100','viewport was not prioritized');
-    assert(first.previous.includes('Passage 99'),'adjacent source context missing in viewport batch');
-    assert(first.segments.length<=24 && connected().length===4,'viewport jobs should run concurrently');
-    const seen=new Set();
-    while (connected().length) {
-      assert(connected().length<=4,'per-tab concurrency limit exceeded');
-      const next=connected().at(-1);
-      assert(next.request.segments.length<=24,'too many independent labels in a batch');
-      for (const s of next.request.segments) {
-        assert(!seen.has(s.text),'segment dispatched twice');
-        seen.add(s.text);
-      }
-      completeBatch(next);
+    const delay = ms => new Promise(resolve=>setTimeout(resolve,ms));
+    async function until(test, message) {
+      for (let i=0;i<60;i++) { if(test()) return; await delay(50); }
+      throw Error(message);
     }
-    assert(seen.size===150 && action('status').applied===150,'parallel run skipped segments');
+    function drain() {
+      const sent=[];
+      while (connected().length) {
+        const port=connected()[0];
+        sent.push(...port.request.segments.map(s=>s.text));
+        completeBatch(port);
+      }
+      return sent;
+    }
+    fixture.children[100].scrollIntoView();
+    action('start');
+    assert(!connected()[0].request.previous,'offscreen previous passage leaked');
+    const first=drain();
+    assert(first[0]==='Passage 100' && first.length===8 && first.at(-1)==='Passage 107','reading window: '+first);
+    await delay(350);
+    assert(!connected().length,'unexpected request at scroll '+scrollY+' · '+connected()[0]?.request.segments.map(s=>s.text).join(', '));
+    fixture.children[120].scrollIntoView();
+    await until(()=>connected().length,'scroll did not start the next window');
+    const next=drain();
+    assert(next[0]==='Passage 120' && next.length===8 && next.at(-1)==='Passage 127','jump requested skipped paragraphs: '+next);
+    fixture.children[100].scrollIntoView();
+    await delay(350);
+    assert(!connected().length,'scroll back resent translated text');
+    action('restore');
+    assert(fixture.children[100].textContent==='Passage 100','reading window was not restored');
+    action('start');
+    const queued=connected()[0];
+    fixture.children[30].scrollIntoView();
+    await until(()=>queued.disconnected && connected().length,'stale waiting job was not replaced after scroll');
+    completeBatch(queued);
+    assert(fixture.children[100].textContent==='Passage 100','late reply from stale viewport applied');
+    assert(drain()[0]==='Passage 30','new window did not get the released slot');
     action('restore');
     fixture.remove();
+
+    // Equivalent controls in one list share a translation, including items
+    // loaded later. Different accessible labels keep separate meanings.
+    const list=document.createElement('ul');
+    list.innerHTML='<li><button>Read more</button></li>'.repeat(8) +
+      '<li><button aria-label="Read more reviews">Read more</button></li>' +
+      '<li>이미 번역된 문장</li><li>https://example.test/skip-url</li>' +
+      '<li style="opacity:0">skip-transparent</li><li data-ad-slot="1">skip-ad</li>' +
+      '<li><details><summary>Reviews</summary><div>skip-collapsed</div></details></li>';
+    document.body.append(list);
+    scrollTo(0,0);
+    action('start');
+    const controls=drain();
+    assert(controls.length===3 && controls.filter(t=>t==='Read more').length===2 && controls.includes('Reviews'),'unnecessary or missing labels: '+controls);
+    assert([...list.querySelectorAll('button')].every(b=>b.textContent==='T(Read more)'),'shared result missing');
+    const extra=list.firstChild.cloneNode(true);
+    extra.firstChild.textContent='Read more';
+    list.append(extra);
+    await until(()=>extra.textContent==='T(Read more)','inserted control did not reuse cached translation');
+    assert(!connected().length,'cached dynamic control started a CLI');
+    const nested=document.createElement('div');
+    nested.style.cssText='height:80px;overflow:auto';
+    nested.innerHTML='<p style="height:240px;margin:0">Top of panel</p><p>Bottom of panel</p>';
+    list.append(nested);
+    await until(()=>connected().length,'added scroll panel not translated');
+    assert(drain().join()==='Top of panel','clipped nested panel content was sent');
+    nested.scrollTop=nested.scrollHeight;
+    await until(()=>connected().length,'nested scroll did not trigger translation');
+    assert(drain().join()==='Bottom of panel','nested panel translation wrong');
+    action('stop');
+    nested.append(document.createTextNode('Stopped reader'));
+    await delay(350);
+    assert(!connected().length,'stopped reader sent more work');
+    action('restore');
+    assert(extra.textContent==='Read more','duplicate control was not restored');
+    list.remove();
+
+    // One enormous text node should not transmit all its offscreen chunks.
+    const tall=document.createElement('p');
+    tall.style.cssText='margin:0;max-width:180px;line-height:24px';
+    const tallText='One readable sentence. '.repeat(4000)+'Distant tail marker.';
+    tall.textContent=tallText;
+    document.body.append(tall);
+    scrollTo(0,0);
+    action('start');
+    const beginning=drain();
+    assert(beginning.length>0 && beginning.join('').length<10000 && !beginning.join('').includes('Distant tail marker'),'long node leaked its distant tail');
+    scrollTo(0,document.documentElement.scrollHeight);
+    await until(()=>connected().length,'long node tail was not requested on scroll');
+    assert(drain().join('').includes('Distant tail marker'),'long node tail missing');
+    action('restore');
+    assert(tall.textContent===tallText,'fragmented node did not restore exactly');
+    tall.remove();
     document.querySelector('main').hidden=false;
+    scrollTo(0,0);
     const toggle = () => new Promise(resolve => runtime.onMessage.emit({action:'toggle'},{id:'test'},resolve));
     assert((await toggle()).phase==='running','one-click start');
     assert(connected()[0].request.provider==='claude' && connected()[0].request.language==='ja-JP','saved provider and browser language');
@@ -181,6 +259,8 @@
     assert((await toggle()).phase==='idle' && document.querySelector('h1').textContent==='Weather report','one-click restore');
     document.querySelector('#result').textContent='PASS';
   } catch (error) {
+    document.querySelector('main').hidden=false;
+    document.title='FAIL · '+error.message;
     document.querySelector('#result').textContent='FAIL · '+error.message;
     throw error;
   } })();

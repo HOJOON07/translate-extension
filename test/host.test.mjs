@@ -1,11 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
-import {mkdirSync,mkdtempSync,readFileSync,writeFileSync,rmSync} from 'node:fs';
+import {mkdirSync,mkdtempSync,readFileSync,writeFileSync,rmSync,symlinkSync} from 'node:fs';
 import {tmpdir, endianness} from 'node:os';
 import {join} from 'node:path';
 import {once} from 'node:events';
 import {install,extensionId} from '../scripts/install.mjs';
+import {findCli} from '../native/cli-path.mjs';
 import {validateRequest,readTranslations} from '../native/translation.mjs';
 
 const sample = {provider:'codex',title:'Sample',language:'ko',previous:'',segments:[
@@ -21,6 +22,11 @@ test('validate input and map only keyed translations back to their original segm
   assert.deepEqual(readTranslations('truncated','codex',sample.segments),[null,null]);
   assert.deepEqual(readTranslations('{"result":"\\"\\"","structured_output":{"0":"날씨"}}','claude',sample.segments),['날씨',null]);
   assert.throws(() => readTranslations('{"is_error":true}','claude',sample.segments),/Claude Code/);
+  const frame = result => JSON.stringify({event:'result',result});
+  const response = JSON.stringify({0:'날씨'});
+  assert.deepEqual(readTranslations(frame({status:'SUCCESS',response}),'gemini',sample.segments),['날씨',null]);
+  assert.deepEqual(readTranslations(JSON.stringify({event:'step_update',result:{response}}),'gemini',sample.segments),[null,null]);
+  assert.throws(() => readTranslations(frame({status:'ERROR',response}),'gemini',sample.segments),/Gemini/);
 });
 
 test('Korean translations retry Chinese labels and sentences but preserve source names', () => {
@@ -72,26 +78,41 @@ async function exchange(proc, request, frames = []) {
   return output;
 }
 
-test('installed launcher routes native frames to both subscription CLIs, blocks API logins', {timeout:15000}, async () => {
+test('installed launcher routes native frames to all three CLIs and blocks API logins', {timeout:25000}, async () => {
   const dir = mkdtempSync(join(tmpdir(),"munmaek's test "));
   const binaries = {};
   const cli = `#!${process.execPath}
 const fs = require('node:fs');
 const args = process.argv.slice(2);
 const claude = process.argv[1].endsWith('claude');
+const gemini = process.argv[1].endsWith('agy');
 const api = fs.existsSync(process.argv[1]+'.api');
-if (args.includes('status')) {
+if (gemini && JSON.stringify(args)===JSON.stringify(['login','--status'])) {
+  console.log(api ? 'API key' : 'Logged in');
+} else if (args.includes('status')) {
   if (fs.existsSync(process.argv[1]+'.broken')) { console.error('CLI configuration failed'); process.exit(1); }
   console.log(claude ? JSON.stringify({loggedIn:true,apiProvider:'firstParty',authMethod:api?'api_key':'claude.ai',subscriptionType:'pro'}) :
     (api?'Logged in using an API key':'Logged in using ChatGPT'));
 } else {
-  const input = fs.readFileSync(0,'utf8');
-  const payload = JSON.parse(claude ? input : input.split('\\n\\n').at(-1));
-  if (!args.includes(claude ? '--safe-mode' : '--ignore-user-config') || process.env.ANTHROPIC_API_KEY || process.env.OPENAI_API_KEY) process.exit(1);
-  if (!claude && (args[args.indexOf('--model') + 1] !== 'gpt-6-luna' ||
-      !args.some((arg,i) => arg === '-c' && args[i+1] === 'model_reasoning_effort="medium"'))) process.exit(1);
+  let input = fs.readFileSync(0,'utf8');
   const option = name => args[args.indexOf(name)+1];
-  const schema = JSON.parse(claude ? option('--json-schema') : fs.readFileSync(option('--output-schema'),'utf8'));
+  if (gemini) {
+    const event = JSON.parse(input);
+    if (event.event!=='user' || option('--input-format')!=='stream-json' || option('--output-format')!=='stream-json' ||
+        option('--model')!=='gemini-4-hydrogen-medium' ||
+        !args.includes('--disable-slash-commands') || args.includes('--dangerously-skip-permissions')) process.exit(2);
+    const settings = JSON.parse(option('--settings'));
+    if (settings.modelProvider!=='' || settings.agentMode!=='' || settings.toolPermission!=='strict' ||
+        !settings.permissions.deny.includes('command(*)') || settings.useG1Credits!==false ||
+        process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || process.env.AGY_ADC_AUTH) process.exit(2);
+    input = event.message.content;
+    if (args.some(arg => arg.includes('cats and dogs'))) process.exit(2);
+  }
+  const payload = JSON.parse(claude ? input : input.split('\\n\\n').at(-1));
+  if ((!gemini && !args.includes(claude ? '--safe-mode' : '--ignore-user-config')) || process.env.ANTHROPIC_API_KEY || process.env.OPENAI_API_KEY) process.exit(1);
+  if (!gemini && !claude && (args[args.indexOf('--model') + 1] !== 'gpt-6-luna' ||
+      !args.some((arg,i) => arg === '-c' && args[i+1] === 'model_reasoning_effort="medium"'))) process.exit(1);
+  const schema = JSON.parse(claude || gemini ? option('--json-schema') : fs.readFileSync(option('--output-schema'),'utf8'));
   const ids = payload.segments.map(s => String(s.id));
   if (JSON.stringify(schema.required)!==JSON.stringify(ids) || ids.some(id => schema.properties[id]?.type!=='string')) process.exit(2);
   const output = Object.fromEntries(payload.segments.map(({id}) => [id,id===0?'날씨':'비가 억수같이 쏟아집니다.']).reverse());
@@ -110,15 +131,20 @@ if (args.includes('status')) {
   if (payload.title==='split unreadable' && ids.length>1) {
     console.log('unreadable'); process.exit(0);
   }
-  if (claude) console.log(JSON.stringify({result:'',structured_output:output,is_error:false}));
+  if (gemini) {
+    console.log(JSON.stringify({event:'init'}));
+    console.log(JSON.stringify({event:'step_update',step_update:{state:'DONE'}}));
+    console.log(JSON.stringify({event:'result',result:{status:'SUCCESS',structured_output:output,response:JSON.stringify(output)}}));
+  } else if (claude) console.log(JSON.stringify({result:'',structured_output:output,is_error:false}));
   else {
     console.log('CLI progress mixed with other text');
     fs.writeFileSync(option('--output-last-message'),JSON.stringify(output));
   }
 }`;
   try {
-    for (const provider of ['codex','claude']) {
-      binaries[provider] = join(dir,provider);
+    const providers = ['codex','claude','gemini'];
+    for (const provider of providers) {
+      binaries[provider] = join(dir,provider === 'gemini' ? 'agy' : provider);
       writeFileSync(binaries[provider],cli,{mode:0o700});
     }
     const manifest = install(dir,binaries);
@@ -127,12 +153,13 @@ if (args.includes('status')) {
     assert.deepEqual(manifest.allowed_origins,[`chrome-extension://${extensionId}/`]);
     for (const api of [false,true]) {
       if (api) for (const binary of Object.values(binaries)) writeFileSync(binary+'.api','');
-      const proc = spawn(manifest.path,[],{env:{...process.env,OPENAI_API_KEY:'fixture',ANTHROPIC_API_KEY:'fixture'}});
+      const proc = spawn(manifest.path,[],{env:{...process.env,OPENAI_API_KEY:'fixture',ANTHROPIC_API_KEY:'fixture',
+        GEMINI_API_KEY:'fixture',GOOGLE_API_KEY:'fixture',AGY_ADC_AUTH:'true'}});
       const closed = once(proc,'close');
       try {
-        for (const provider of ['codex','claude']) {
+        for (const provider of providers) {
           const reply = await exchange(proc,{...sample, provider});
-          if (api) assert.match(reply.error,/구독 계정/);
+          if (api) assert.match(reply.error,provider==='gemini' ? /agy login/ : /구독 계정/);
           else {
             assert.deepEqual(reply,{texts:['날씨','비가 억수같이 쏟아집니다.']});
             for (const title of ['retry missing','split unreadable','retry wrong language']) {
@@ -156,20 +183,39 @@ if (args.includes('status')) {
     const shimDir = join(dir,'cmux-cli-shims','session');
     mkdirSync(shimDir,{recursive:true});
     const shims = {};
-    for (const provider of ['codex','claude']) {
+    for (const provider of providers) {
       rmSync(binaries[provider]+'.api');
-      shims[provider] = join(shimDir,provider);
+      shims[provider] = join(shimDir,provider === 'gemini' ? 'agy' : provider);
       writeFileSync(shims[provider],'#!/bin/sh\nexit 127\n',{mode:0o700});
     }
     install(dir,shims);
     const proc = spawn(manifest.path,[],{env:{...process.env,PATH:[shimDir,dir,'/usr/bin','/bin'].join(':')}});
     const closed = once(proc,'close');
     try {
-      for (const provider of ['codex','claude']) {
+      for (const provider of providers) {
         assert.deepEqual(await exchange(proc,{...sample,provider}),{texts:['날씨','비가 억수같이 쏟아집니다.']});
       }
       writeFileSync(binaries.codex+'.broken','');
       assert.match((await exchange(proc,sample)).error,/로그인 상태를 확인하지 못했습니다/);
     } finally { proc.stdin.end(); await closed; }
+  } finally { rmSync(dir,{recursive:true,force:true}); }
+});
+
+test('Gemini-only install accepts a real CLI and ignores the cmux app forwarding shim', () => {
+  const dir = mkdtempSync(join(tmpdir(),'munmaek-path-'));
+  try {
+    const name = 'agy-test-fixture';
+    const bin = join(dir,'cmux.app','Contents','Resources','bin');
+    mkdirSync(bin,{recursive:true});
+    const shim = join(bin,name);
+    writeFileSync(shim,'#!/bin/sh\nexit 127\n',{mode:0o700});
+    const alias = join(dir,name);
+    symlinkSync(shim,alias);
+    assert.equal(findCli(name,alias),'');
+    const binary = join(dir,'agy');
+    writeFileSync(binary,'#!/bin/sh\nexit 0\n',{mode:0o700});
+    const manifest = install(dir,{gemini:binary});
+    assert.ok(readFileSync(manifest.path,'utf8').includes(binary));
+    assert.throws(() => install(dir,{},true),/Antigravity/);
   } finally { rmSync(dir,{recursive:true,force:true}); }
 });

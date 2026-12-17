@@ -17,7 +17,7 @@ export function translationSchema(segments) {
 
 export function validateRequest(request) {
   const {provider, language, title, previous, context = [], segments} = request ?? {};
-  if (!['codex','claude'].includes(provider) || typeof language !== 'string' || language.length > 64 ||
+  if (!['codex','claude','gemini'].includes(provider) || typeof language !== 'string' || language.length > 64 ||
       !Intl.getCanonicalLocales(language).length || typeof title !== 'string' || title.length > 300 ||
       typeof previous !== 'string' || previous.length > 1000 || !Array.isArray(segments) ||
       !segments.length || segments.length > 64) throw new Error('번역 요청 형식이 올바르지 않습니다.');
@@ -47,6 +47,16 @@ export function makeInvocation(request, schemaPath, resultPath) {
     instruction += '\nTranslate each inline segment as one passage. Tokens like ⟦0⟧ and ⟦/0⟧ enclose a clickable label or emphasis. Keep every token in its original order, keep its translated label inside, and move surrounding words to either side for natural grammar. Empty token pairs stand for unchanged code: leave them empty. Never output HTML.';
   }
   const input = JSON.stringify(payload);
+  if (provider === 'gemini') {
+    const settings = {modelProvider:'',agentMode:'',toolPermission:'strict',useG1Credits:false,
+      permissions:{deny:['command(*)','read_file(*)','write_file(*)','read_url(*)','mcp(*)']}};
+    return {
+      args:['--input-format','stream-json','--output-format','stream-json','--disable-slash-commands',
+        '--settings',JSON.stringify(settings),'--model','gemini-4-hydrogen-medium',
+        '--json-schema',JSON.stringify(translationSchema(request.segments))],
+      input:JSON.stringify({event:'user',message:{content:instruction + '\n\n' + input}}) + '\n'
+    };
+  }
   if (provider === 'claude') return {
     args:['-p','--safe-mode','--tools','','--no-chrome','--strict-mcp-config','--disable-slash-commands',
       '--permission-mode','dontAsk','--no-session-persistence','--output-format','json',
@@ -69,7 +79,18 @@ function parseObject(text) {
 }
 
 export function readTranslations(output, provider, segments, language) {
-  let values = parseObject(output);
+  let values;
+  if (provider === 'gemini') {
+    // Streaming stdin keeps page text out of the process arguments. Only the
+    // terminal result is authoritative, never a streamed preview or tool step.
+    for (const line of output.trimEnd().split('\n').reverse()) {
+      const frame = parseObject(line);
+      if (frame?.event !== 'result') continue;
+      if (frame.result?.status !== 'SUCCESS') throw new Error('Gemini가 번역 요청을 완료하지 못했습니다.');
+      values = frame.result.structured_output ?? parseObject(frame.result.response);
+      break;
+    }
+  } else values = parseObject(output);
   if (provider === 'claude' && values) {
     if (values.is_error) throw new Error('Claude Code가 번역 요청을 완료하지 못했습니다.');
     values = values.structured_output ?? parseObject(values.result);

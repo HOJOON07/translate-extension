@@ -19,12 +19,12 @@ function atomicWrite(path, contents, mode) {
 }
 
 export function install(directory, binaries, dryRun = false) {
-  if (!binaries.codex && !binaries.claude) throw new Error('먼저 Codex CLI 또는 Claude Code를 설치해 주세요.');
+  if (!binaries.codex && !binaries.claude && !binaries.gemini) throw new Error('Codex CLI, Claude Code, Antigravity CLI(agy) 중 하나를 먼저 설치해 주세요.');
   const launcher = join(directory, name, 'run');
   const manifest = {name,description:'문맥 번역 CLI 연결',path:launcher,type:'stdio',allowed_origins:[`chrome-extension://${extensionId}/`]};
   if (!dryRun) {
     mkdirSync(dirname(launcher),{recursive:true,mode:0o700});
-    const args = [process.execPath,join(root,'native/host.mjs'),binaries.codex || '',binaries.claude || ''];
+    const args = [process.execPath,join(root,'native/host.mjs'),binaries.codex || '',binaries.claude || '',binaries.gemini || ''];
     atomicWrite(launcher, '#!/bin/sh\nexec ' + args.map(quote).join(' ') + '\n', 0o700);
     atomicWrite(join(directory,name+'.json'), JSON.stringify(manifest,null,2)+'\n', 0o600);
   }
@@ -38,7 +38,7 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
     if (!base) throw new Error('이 설치 프로그램은 macOS와 Linux용 데스크톱 Chrome을 지원합니다.');
     const dry = process.argv.includes('--dry-run');
     const directory = join(base,'NativeMessagingHosts');
-    const binaries = {codex:findCli('codex'),claude:findCli('claude')};
+    const binaries = {codex:findCli('codex'),claude:findCli('claude'),gemini:findCli('agy')};
     install(directory,binaries,dry);
     console.log((dry ? '설치 경로 확인 완료' : '로컬 호스트 등록 완료') + '\n' + directory);
     console.log('감지한 CLI · ' + Object.keys(binaries).filter(k => binaries[k]).join(', '));

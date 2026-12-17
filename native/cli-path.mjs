@@ -15,7 +15,9 @@ export function findCli(name, registeredPath) {
   for (const path of candidates) {
     if (!path || !isAbsolute(path) || path.split(sep).includes('cmux-cli-shims')) continue;
     try {
-      if (realpathSync(path).split(sep).includes('cmux-cli-shims') || !statSync(path).isFile()) continue;
+      const target = realpathSync(path);
+      if (target.split(sep).includes('cmux-cli-shims') || target.includes('/cmux.app/Contents/Resources/bin/') ||
+          !statSync(target).isFile()) continue;
       accessSync(path, constants.X_OK);
       return path;
     } catch { /* Try the next installation. */ }

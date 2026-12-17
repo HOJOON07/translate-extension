@@ -23,8 +23,10 @@
       <div class="choices">
         <label><input type="radio" name="provider" value="codex"><span>Codex CLI</span></label>
         <label><input type="radio" name="provider" value="claude"><span>Claude Code</span></label>
+        <label><input type="radio" name="provider" value="gemini"><span>Gemini</span></label>
       </div>
     </fieldset>
+    <p class="note" id="gemini-setup" hidden>Gemini 4 Hydrogen · Medium을 사용합니다. 처음 한 번 Antigravity CLI를 설치하고 <code>agy login</code>에서 개인 Google 플랜을 선택하세요. <a href="https://antigravity.google/docs/getting-started/?tab=cli" target="_blank" rel="noopener noreferrer">설치 안내</a></p>
     <p class="note">번역을 누르면 페이지 제목과 번역할 텍스트가 선택한 AI 서비스로 전송됩니다.</p>
     <p id="status" role="status"></p>
   </main>

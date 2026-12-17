@@ -107,15 +107,17 @@ globalThis.munmaekFloat = function mountFloat(onAction) {
   return state => {
     const running = state.phase === 'running';
     const translated = state.phase === 'done' && state.canRestore;
+    const waiting = state.phase === 'done' && state.following && !translated;
     const retry = state.phase === 'error', resume = state.phase === 'stopped';
     const percent = Math.floor(100 * state.applied / (state.total || 1)) + '%';
-    label.textContent = running ? percent : translated ? '원문' : retry ? '재시도' : resume ? '이어서' : '번역';
+    label.textContent = running ? percent : translated ? '원문' : waiting ? '대기' : retry ? '재시도' : resume ? '이어서' : '번역';
     mark.textContent = running ? '' : '文';
     bar.classList.toggle('busy',running);
-    main.title = running ? '번역 중지 · ' + percent : translated ? '원문 보기' :
+    main.title = running ? '현재 구간 번역 중지 · ' + percent : translated ? '원문 보기' : waiting ? '스크롤 번역 끄기' :
       retry ? '다시 번역' : resume ? '이어서 번역' : '이 페이지 번역';
     main.setAttribute('aria-label',main.title);
-    detail.textContent = state.detail || (running ? '번역 중 · ' + state.applied + ' / ' + state.total : '');
+    detail.textContent = state.detail || (running ? '현재 구간 · ' + state.applied + ' / ' + state.total :
+      state.following ? '스크롤하면 다음 구간을 번역합니다.' : '');
     rescan.hidden = !translated;
     restore.hidden = !state.canRestore || translated;
     if (state.phase !== previousPhase && state.detail && (retry || state.phase === 'done')) setMenu(true);
